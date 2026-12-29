@@ -1,0 +1,4 @@
+{"slug":"kmeans","title":"K-means clustering","difficulty":"Medium","points":150,"topic":"Clustering","order":2,
+ "summary":"Vectorized assignment and update steps, with empty clusters handled.",
+ "forbidden":["vq","kmeans2","cdist"],"seconds":3,
+ "debug":{"title":"Debug: a cluster turns into NaN","difficulty":"Easy","points":60,"summary":"Works on tidy data, then poisons every distance once a cluster loses its last point."}}

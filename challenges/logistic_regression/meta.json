@@ -1,0 +1,4 @@
+{"slug":"logistic-regression","title":"Logistic regression, numerically stable","difficulty":"Medium","points":150,"topic":"Classification","order":3,
+ "summary":"Sigmoid, cross-entropy from logits, and training that survives extreme inputs.",
+ "forbidden":["expit"],
+ "debug":{"title":"Debug: infinite loss on a confident model","difficulty":"Medium","points":80,"summary":"The loss is fine early in training and becomes inf once the model gets confident."}}

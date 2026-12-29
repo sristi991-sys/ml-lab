@@ -1,0 +1,4 @@
+{"slug":"backprop","title":"Backpropagation through a two-layer network","difficulty":"Hard","points":250,"topic":"Neural networks","order":4,
+ "summary":"Derive and code every gradient by hand, then match PyTorch autograd.",
+ "forbidden":["autograd","grad","backward","gradient"],
+ "debug":{"title":"Debug: gradients that are almost right","difficulty":"Hard","points":120,"summary":"The network still learns, just badly. One derivative is evaluated in the wrong place."}}

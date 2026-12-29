@@ -1,0 +1,4 @@
+{"slug":"linear-regression","title":"Linear regression by gradient descent","difficulty":"Easy","points":100,"topic":"Optimization","order":1,
+ "summary":"Fit a line with batch gradient descent on mean squared error.",
+ "forbidden":["polyfit","lstsq","pinv","inv","solve","linalg","linregress"],
+ "debug":{"title":"Debug: the loss that only grows","difficulty":"Easy","points":60,"summary":"A gradient descent loop diverges from the first step. Find out why."}}

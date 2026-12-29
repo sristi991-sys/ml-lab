@@ -1,0 +1,5 @@
+{"slug":"attention","title":"Scaled dot-product attention","difficulty":"Hard","points":250,"topic":"Transformers","order":5,
+ "summary":"The core of a transformer in PyTorch, with batching and masks.",
+ "torch":true,"memory_mb":2048,"seconds":8,
+ "forbidden":["scaled_dot_product_attention","MultiheadAttention","multi_head_attention_forward","Transformer","TransformerEncoderLayer"],
+ "debug":{"title":"Debug: attention that breaks in batches","difficulty":"Medium","points":100,"summary":"Correct for one sequence. Quietly wrong as soon as there is a batch."}}
