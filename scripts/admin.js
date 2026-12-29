@@ -4,6 +4,8 @@ import { openDb } from '../server/db.js';
 
 const [cmd, handle, role] = process.argv.slice(2);
 if (cmd !== 'role' || !handle || !['user', 'organizer', 'admin'].includes(role)) { console.error('Usage: npm run admin -- role <handle> <user|organizer|admin>'); process.exit(1); }
-const db = openDb(loadConfig().dataDir);
-console.log(db.run('UPDATE users SET role = ? WHERE handle = ?', role, handle).changes ? `${handle} is now: ${role}` : `No user called ${handle}`);
-db.close();
+const config = loadConfig();
+const db = await openDb({ url: config.databaseUrl, dataDir: config.dataDir });
+const { changes } = await db.run('UPDATE users SET role = ? WHERE lower(handle) = lower(?)', role, handle);
+console.log(changes ? `${handle} is now: ${role}` : `No user called ${handle}`);
+await db.close();

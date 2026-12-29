@@ -44,7 +44,7 @@ async function oauth(c, name, p, tamper = (x) => x) {
 test('email sign-up: no account until the link is used, once', async () => {
   const c = s.client();
   assert.deepEqual((await c.post('/api/auth/signup', { email: 'New@Example.test' })).data, { ok: true });
-  assert.equal(s.db.get('SELECT COUNT(*) n FROM users').n, 0);
+  assert.equal((await s.db.get('SELECT COUNT(*) n FROM users')).n, 0);
   await s.mailer.flush();
   const token = s.tokenFrom(s.mail.at(-1));
   assert.deepEqual((await c.post('/api/auth/verify', { token })).data, { onboarded: false });
@@ -138,7 +138,9 @@ test('requests from other sites are refused', async () => {
 test('secrets are not stored in the clear', async () => {
   const c = await s.join('private1');
   await c.post('/api/problems/kmeans/submit', { code: '# very-distinctive-code good' });
-  const dump = s.db.all("SELECT name FROM sqlite_master WHERE type = 'table'").flatMap((t) => s.db.all(`SELECT * FROM ${t.name}`))
+  const tables = await s.db.all('SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema()');
+  assert.ok(tables.length > 10);
+  const dump = (await Promise.all(tables.map((t) => s.db.all(`SELECT * FROM ${t.name}`)))).flat()
     .map((r) => Object.values(r).map((v) => (v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : String(v))).join('|')).join('\n');
   for (const secret of [c.email, 'very-distinctive-code', PASSWORD, decodeURIComponent(c.jar.get('sid')).slice(2).split('.')[0]]) assert.ok(!dump.includes(secret), secret);
   const cookie = (await s.client().post('/api/auth/signin', { email: c.email, password: PASSWORD })).headers.getSetCookie()[0];

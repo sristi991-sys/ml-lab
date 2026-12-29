@@ -1,0 +1,22 @@
+# systemd unit. Copy to /etc/systemd/system/, then: systemctl enable --now ml-lab
+[Unit]
+Description=ML Lab
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=mllab
+Group=docker
+WorkingDirectory=/opt/ml-lab
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/ml-lab/.env
+ExecStart=/usr/bin/node server/index.js
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/ml-lab/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

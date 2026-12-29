@@ -7,7 +7,7 @@ const MIN = 60e3, HOUR = 3600e3;
 before(async () => {
   s = await start();
   [host, ann, bob] = [await s.join('host'), await s.join('ann'), await s.join('bob')];
-  s.db.run("UPDATE users SET role = 'organizer' WHERE handle = 'host'");
+  await s.db.run("UPDATE users SET role = 'organizer' WHERE handle = 'host'");
 });
 after(() => s.stop());
 
@@ -27,21 +27,21 @@ test('register, confirmation with calendar file, reminders once each', async () 
   assert.match(m.text, /Asia\/Kolkata/);
   assert.equal((await mails(ann, 'Starts in')).length, 0, 'too early');
 
-  s.db.run('UPDATE registrations SET at = ? WHERE contest_id = ?', Date.now() - 72 * HOUR, id);
-  shift(id, 23 * HOUR, 25 * HOUR);
+  await s.db.run('UPDATE registrations SET at = ? WHERE contest_id = ?', Date.now() - 72 * HOUR, id);
+  await shift(id, 23 * HOUR, 25 * HOUR);
   assert.equal((await mails(ann, 'Starts in about')).length, 1);
   assert.equal((await mails(ann, 'Starts in about')).length, 1, 'not repeated');
-  shift(id, 50 * MIN, 3 * HOUR);
+  await shift(id, 50 * MIN, 3 * HOUR);
   assert.equal((await mails(ann, 'Starts in 50 minutes')).length, 1);
   assert.equal((await mails(bob, 'Starts in')).length, 0, 'bob did not register');
 
   const link = s.mail.findLast((m) => m.subject.startsWith('Starts in')).headers['List-Unsubscribe'].slice(1, -1);
   assert.equal((await s.client().get(link)).status, 200);
-  assert.equal(s.db.get("SELECT mail_reminders r FROM users WHERE handle = 'ann'").r, 1, 'opening the link is not enough');
+  assert.equal((await s.db.get("SELECT mail_reminders r FROM users WHERE handle = 'ann'")).r, 1, 'opening the link is not enough');
   assert.equal((await s.client().post(link.replace(/s=./, 's=~'))).status, 400);
   await s.client().post(link);
-  assert.equal(s.db.get("SELECT mail_reminders r FROM users WHERE handle = 'ann'").r, 0);
-  s.db.run('UPDATE users SET mail_reminders = 1');
+  assert.equal((await s.db.get("SELECT mail_reminders r FROM users WHERE handle = 'ann'")).r, 0);
+  await s.db.run('UPDATE users SET mail_reminders = 1');
 });
 
 test('moving and cancelling a contest emails everyone registered', async () => {
@@ -55,7 +55,7 @@ test('moving and cancelling a contest emails everyone registered', async () => {
 });
 
 test('new contest emails are opt-in and skip private contests', async () => {
-  s.db.run("UPDATE users SET mail_new = 1 WHERE handle = 'bob'");
+  await s.db.run("UPDATE users SET mail_new = 1 WHERE handle = 'bob'");
   await create({ title: 'Loud Cup' }); await create({ title: 'Quiet Cup', private: true });
   assert.equal((await mails(bob, 'New contest: Loud Cup')).length, 1);
   assert.equal((await mails(bob, 'New contest: Quiet Cup')).length, 0);
@@ -69,7 +69,7 @@ test('a rated contest from start to results', async () => {
   assert.equal((await ann.get(`/api/contests/${id}`)).data.problems, null, 'problems are hidden before the start');
   assert.equal((await ann.post(`/api/contests/${id}/submit/kmeans`, { code: 'good' })).status, 409);
 
-  shift(id, -10 * MIN, HOUR);
+  await shift(id, -10 * MIN, HOUR);
   assert.equal((await ann.get(`/api/contests/${id}`)).data.problems.length, 2);
   assert.equal((await s.client().get(`/api/contests/${id}`)).data.problems, null);
   const wrong = await ann.post(`/api/contests/${id}/submit/kmeans`, { code: 'half' });
@@ -85,13 +85,13 @@ test('a rated contest from start to results', async () => {
   assert.deepEqual(table.map((r) => [r.handle, r.score, r.rank]), [['ann', 100, 1], ['bob', 50, 2]]);
   assert.equal((await host.put(`/api/contests/${id}`, body({ endsAt: Date.now() + 10 * MIN }))).status, 400, 'cannot be shortened');
 
-  shift(id, -2 * HOUR, -10 * MIN);
-  s.db.run('UPDATE submissions SET created_at = created_at - ? WHERE contest_id = ?', HOUR, id);
+  await shift(id, -2 * HOUR, -10 * MIN);
+  await s.db.run('UPDATE submissions SET created_at = created_at - ? WHERE contest_id = ?', HOUR, id);
   assert.equal((await ann.post(`/api/contests/${id}/submit/kmeans`, { code: 'good' })).status, 409);
   assert.match((await mails(ann, 'Results: Rated Cup'))[0].text, /placed 1 of 2/);
   await s.jobs.tick();
   assert.equal((await mails(ann, 'Results: Rated Cup')).length, 1);
-  const [a, b] = ['ann', 'bob'].map((h) => s.db.get('SELECT rating FROM users WHERE handle = ?', h).rating);
+  const [a, b] = await Promise.all(["ann", "bob"].map(async (h) => (await s.db.get('SELECT rating FROM users WHERE handle = ?', h)).rating));
   assert.ok(a > 1200 && b < 1200, `${a} ${b}`);
   assert.equal((await ann.post('/api/problems/kmeans/solution')).status, 200, 'open afterwards');
   const csv = await host.get(`/api/contests/${id}/standings.csv`);
@@ -124,11 +124,11 @@ test('host problems stay secret until their contest starts', async () => {
   const id = await create({ title: 'Custom Cup', problems: [{ slug, points: 100 }] });
   await ann.post(`/api/contests/${id}/register`);
   assert.equal((await ann.get(`/api/problems/${slug}`)).status, 404);
-  shift(id, -MIN, HOUR);
+  await shift(id, -MIN, HOUR);
   assert.equal((await ann.get(`/api/problems/${slug}`)).status, 200);
   assert.ok(!('solution' in (await ann.get(`/api/problems/${slug}`)).data));
   assert.equal((await s.client().get(`/api/problems/${slug}`)).status, 404, 'participants only while running');
-  shift(id, -HOUR, -MIN);
+  await shift(id, -HOUR, -MIN);
   assert.equal((await s.client().get(`/api/problems/${slug}`)).status, 200, 'practice afterwards');
 });
 

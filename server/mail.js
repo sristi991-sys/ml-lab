@@ -27,7 +27,7 @@ export function createMailer({ db, vault, config, now = Date.now, transport }) {
       'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
   }
 
-  function queue({ dedupe, to, subject, lines, button, userId, list, ics }) {
+  async function queue({ dedupe, to, subject, lines, button, userId, list, ics }) {
     const unsubscribe = list && `${config.appUrl}/api/unsubscribe?u=${userId}&list=${list}&s=${vault.sign(`unsub:${userId}:${list}`)}`;
     const text = [...lines, button && `${button[0]}: ${button[1]}`, unsubscribe && `Stop these emails: ${unsubscribe}`].filter(Boolean).join('\n\n');
     const html = `<!doctype html><body style="margin:0;padding:32px 16px;background:#f3f5f4;font:16px/1.55 system-ui,sans-serif;color:#17211e">
@@ -37,7 +37,7 @@ ${button ? `<p style="margin:24px 0 8px"><a href="${esc(button[1])}" style="disp
 </div>${unsubscribe ? `<p style="max-width:520px;margin:14px auto;font-size:13px;color:#5b6864"><a style="color:inherit" href="${esc(unsubscribe)}">Stop these emails</a></p>` : ''}</body>`;
     const message = { to, subject: subject.replace(/[\r\n]+/g, ' '), text, html, ics,
       headers: unsubscribe ? { 'List-Unsubscribe': `<${unsubscribe}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : undefined };
-    db.run('INSERT INTO mail_queue (dedupe, message_enc, next_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+    await db.run('INSERT INTO mail_queue (dedupe, message_enc, next_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
       dedupe, vault.encrypt(JSON.stringify(message), 'mail'), now());
   }
 
@@ -54,23 +54,29 @@ ${button ? `<p style="margin:24px 0 8px"><a href="${esc(button[1])}" style="disp
     console.log(`[mail] No SMTP configured. Saved to ${base}.txt`);
   }
 
-  let busy = false;
-  async function flush() {
-    if (busy) return;
-    busy = true;
-    try {
-      for (const row of db.all('SELECT * FROM mail_queue WHERE sent_at IS NULL AND attempts < 8 AND next_at <= ? ORDER BY id LIMIT 50', now())) {
-        try {
-          await deliver(JSON.parse(vault.decrypt(row.message_enc, 'mail')));
-          // The body is dropped once sent. Only the dedupe key stays.
-          db.run('UPDATE mail_queue SET sent_at = ?, message_enc = NULL, error = NULL WHERE id = ?', now(), row.id);
-        } catch (e) {
-          const wait = Math.min(3600e3, 30e3 * 2 ** row.attempts);
-          db.run('UPDATE mail_queue SET attempts = attempts + 1, next_at = ?, error = ? WHERE id = ?', now() + wait, String(e.code || e.name), row.id);
-          console.error(`[mail] Delivery failed (${e.code || e.name}). Retrying in ${wait / 1000}s.`);
-        }
+  async function drain() {
+    for (const row of await db.all('SELECT * FROM mail_queue WHERE sent_at IS NULL AND attempts < 8 AND next_at <= ? ORDER BY id LIMIT 50', now())) {
+      // Claim it for five minutes, so a second server does not send the same message.
+      const claimed = await db.run('UPDATE mail_queue SET next_at = ? WHERE id = ? AND next_at = ? AND sent_at IS NULL', now() + 300e3, row.id, row.next_at);
+      if (!claimed.changes) continue;
+      try {
+        await deliver(JSON.parse(vault.decrypt(row.message_enc, 'mail')));
+      } catch (e) {
+        const wait = Math.min(3600e3, 30e3 * 2 ** row.attempts);
+        await db.run('UPDATE mail_queue SET attempts = attempts + 1, next_at = ?, error = ? WHERE id = ?', now() + wait, String(e.code || e.name), row.id);
+        console.error(`[mail] Delivery failed (${e.code || e.name}). Retrying in ${wait / 1000}s.`);
+        continue;
       }
-    } finally { busy = false; }
+      // The body is dropped once sent. Only the dedupe key stays.
+      await db.run('UPDATE mail_queue SET sent_at = ?, message_enc = NULL, error = NULL WHERE id = ?', now(), row.id);
+    }
+  }
+
+  let current = null, next = null;
+  /** One run at a time. A call during a run waits for one more, so mail queued just before it is included. */
+  function flush() {
+    if (!current) return (current = drain().finally(() => { current = null; }));
+    return (next ??= current.catch(() => {}).then(() => { next = null; return flush(); }));
   }
   return { live, queue, flush, calendar };
 }

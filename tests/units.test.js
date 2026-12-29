@@ -73,9 +73,9 @@ test('passwords: verify, reject, and no account', async () => {
 });
 
 test('production refuses unsafe settings', () => {
-  const ok = { NODE_ENV: 'production', SESSION_SECRET: 'x'.repeat(40), DATA_KEY: randomBytes(32).toString('base64'), APP_URL: 'https://x.test', SANDBOX_DRIVER: 'docker', SMTP_HOST: 'smtp.x.test' };
+  const ok = { NODE_ENV: 'production', SESSION_SECRET: 'x'.repeat(40), DATA_KEY: randomBytes(32).toString('base64'), APP_URL: 'https://x.test', SANDBOX_DRIVER: 'docker', SMTP_HOST: 'smtp.x.test', DATABASE_URL: 'postgres://u:p@db.x.test/mllab' };
   assert.equal(loadConfig(ok).secure, true);
-  for (const bad of [{ SANDBOX_DRIVER: 'local' }, { APP_URL: 'http://x.test' }, { SESSION_SECRET: 'short' }, { DATA_KEY: '' }, { SMTP_HOST: '' }]) assert.throws(() => loadConfig({ ...ok, ...bad }));
+  for (const bad of [{ SANDBOX_DRIVER: 'local' }, { APP_URL: 'http://x.test' }, { SESSION_SECRET: 'short' }, { DATA_KEY: '' }, { SMTP_HOST: '' }, { DATABASE_URL: '' }]) assert.throws(() => loadConfig({ ...ok, ...bad }));
 });
 test('daily problem visits the whole bank before repeating', () => {
   const seen = new Set(days('2026-01-01', bank.size).map(dailySlug));

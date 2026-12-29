@@ -14,7 +14,7 @@ npm run dev
 
 Open http://localhost:3000. `npm run setup` creates the Python environment and a `.env` file with fresh secrets.
 
-It works before you configure anything. Without email settings, messages such as the sign-up link are saved in `data/outbox`. To switch on Google and GitHub sign-in and Gmail, follow [docs/SETUP.md](docs/SETUP.md).
+It works before you configure anything. The database is an embedded PostgreSQL until you set `DATABASE_URL`. Without email settings, messages such as the sign-up link are saved in `data/outbox`. To switch on Google and GitHub sign-in, Gmail and a database server, follow [docs/SETUP.md](docs/SETUP.md).
 
 | Command | What it does |
 |---|---|
@@ -59,7 +59,7 @@ What is protected, and how:
 | Sign-in | OAuth with state and PKCE. Only verified emails can link accounts. Rate limits per account and address |
 | Pages | Strict Content Security Policy, origin checks, HTML disabled in user-written text |
 
-**Submissions are not end-to-end encrypted, and cannot be.** The server has to read code to grade it and scores to rank them. Anyone holding `DATA_KEY` can decrypt those fields, so keep it out of the repository and backups of the database.
+**Submissions are not end-to-end encrypted, and cannot be.** The server has to read code to grade it and scores to rank them. Anyone holding `DATA_KEY` can decrypt those fields, so keep it out of the repository and away from database backups.
 
 **The local sandbox is for your own machine only.** It has time and memory limits, no child processes, an import allowlist and an audit hook, but determined Python code can escape that kind of sandbox. The server refuses to start in production unless `SANDBOX_DRIVER=docker`.
 
@@ -71,6 +71,7 @@ grader/       judge.py (trusted), worker.py (sandboxed), sandbox.py (local and D
 server/       Express API: auth, problems, contests, email, ratings, streaks
 web/src/      React interface and visualizers
 tests/        test_*.py for the grader, *.test.js for the server
+deploy/       systemd and Caddy files for a Linux server
 ```
 
 To add a challenge, copy a folder in `challenges/`, then add its slug to `tests/conftest.py`. The tests confirm that the solution passes and that the planted bug is caught and named.

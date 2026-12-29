@@ -15,6 +15,18 @@ export const fakeJudge = {
   },
 };
 
+/** In-memory PostgreSQL, or a private schema on the server in TEST_DATABASE_URL. */
+async function testDb() {
+  const server = process.env.TEST_DATABASE_URL;
+  if (!server) return openDb();
+  const { default: pg } = await import('pg');
+  const schema = `test_${randomBytes(6).toString('hex')}`, c = new pg.Client(server);
+  await c.connect(); await c.query(`CREATE SCHEMA ${schema}`); await c.end();
+  const u = new URL(server);
+  u.searchParams.set('options', `-c search_path=${schema}`);
+  return openDb({ url: u.href });
+}
+
 export async function start({ env = {}, rateScale = 1000, ...options } = {}) {
   const config = loadConfig({ PORT: '0', SESSION_SECRET: 'x'.repeat(40), DATA_KEY: randomBytes(32).toString('base64'), ...env });
   config.rateScale = rateScale;
@@ -23,7 +35,7 @@ export async function start({ env = {}, rateScale = 1000, ...options } = {}) {
   config.appUrl = config.origin = `http://localhost:${server.address().port}`;
   const base = `http://127.0.0.1:${server.address().port}`;
   const mail = [];
-  const db = openDb(null);
+  const db = await testDb();
   const built = await createApp(config, { db, judge: fakeJudge, transport: { sendMail: async (m) => { mail.push(m); } }, ...options });
   server.on('request', built.app);
 
@@ -43,13 +55,13 @@ export async function start({ env = {}, rateScale = 1000, ...options } = {}) {
   }
   const tokenFrom = (m) => m.text.match(/#([\w-]+)/)[1];
   async function join(handle, extra = {}) {
-    const c = client(), email = `${handle}@example.test`;
+    const c = client(), email = `${handle.toLowerCase()}@example.test`;
     await c.post('/api/auth/signup', { email });
     await built.mailer.flush();
     await c.post('/api/auth/verify', { token: tokenFrom(mail.findLast((m) => m.to === email)) });
     const r = await c.post('/api/auth/onboarding', { handle, name: handle, tz: 'Asia/Kolkata', password: PASSWORD, ...extra });
     if (r.status !== 200) throw new Error(JSON.stringify(r.data));
-    return Object.assign(c, { email, id: db.get('SELECT id FROM users WHERE handle = ?', handle).id });
+    return Object.assign(c, { email, id: (await db.get('SELECT id FROM users WHERE handle = ?', handle)).id });
   }
-  return { ...built, db, config, mail, client, join, tokenFrom, stop: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
+  return { ...built, db, config, mail, client, join, tokenFrom, stop: async () => { await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await db.close(); } };
 }

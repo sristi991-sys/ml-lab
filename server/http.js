@@ -12,6 +12,9 @@ export function parse(schema, data) {
   fail(400, i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message, 'invalid');
 }
 
+/** A row id from a URL. Anything that is not one becomes 0, which matches nothing. */
+export const rowId = (v) => (/^\d{1,9}$/.test(v) ? Number(v) : 0);
+
 export const signedIn = (req, res, next) => {
   if (!req.user) fail(401, 'Sign in first.', 'signin');
   next();

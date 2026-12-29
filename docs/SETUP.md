@@ -44,18 +44,29 @@ Addresses in `ADMIN_EMAILS` become admins when they sign up. Anyone can host unr
 npm run admin -- role some_handle organizer
 ```
 
+## Database
+
+The app uses PostgreSQL. With `DATABASE_URL` empty it runs an embedded copy in `data/pg`, which needs no installation and is meant for development. One process can use that folder at a time, so stop the dev server before `npm run admin`.
+
+For a real server, for example a free [Neon](https://neon.com) project:
+
+1. Create a project and copy its connection string. It starts with `postgresql://` and contains a password, so treat it as a secret.
+2. Put it in `.env` as `DATABASE_URL=postgresql://...` and restart. Tables are created on the first start.
+
+Connections to other machines always use TLS, and the certificate is checked. Table changes live in `MIGRATIONS` in `server/db.js`. Each runs once. To change the schema, add an entry instead of editing an old one.
+
 ## Deploying
 
-The app needs a long-running process, a disk for SQLite, and Docker for grading. A small Linux virtual machine fits. Serverless hosts and Streamlit hosting do not.
+The app needs a long-running process, a PostgreSQL database, and Docker for grading. A small Linux virtual machine plus a managed database fits. Serverless hosts and Streamlit hosting do not.
 
-1. Install Node 24, Python 3.11+ and Docker, then run `npm ci` and `npm run setup`.
+1. Install Node 24, Python 3.11+ and Docker. Clone the repository into `/opt/ml-lab`, then run `npm ci` and `npm run setup`.
 2. Build the grading image: `docker build -f docker/sandbox.Dockerfile -t ml-lab-sandbox .`
-3. In `.env`, set `NODE_ENV=production`, `APP_URL=https://your-domain`, `SANDBOX_DRIVER=docker`, `TRUST_PROXY=1` and the email settings.
-4. Run `npm run build`, then `npm start` under a process manager such as systemd.
-5. Put a reverse proxy with HTTPS in front, for example Caddy. Expose only the proxy, not the app's port.
-6. Update the redirect URLs at Google and GitHub.
-7. Back up `data/` and `.env` separately. Without `DATA_KEY`, the encrypted fields cannot be recovered.
+3. In `.env`, set `APP_URL=https://your-domain`, `DATABASE_URL`, `SANDBOX_DRIVER=docker`, `TRUST_PROXY=1` and the email settings.
+4. Run `npm run build`, then start the app with [deploy/ml-lab.service](../deploy/ml-lab.service), which also sets `NODE_ENV=production`.
+5. Put HTTPS in front with [deploy/Caddyfile](../deploy/Caddyfile). Block the app's own port in the firewall.
+6. Add the live redirect URLs at Google and GitHub.
+7. Turn on backups at the database provider and keep a copy of `.env` somewhere separate. Without `DATA_KEY`, the encrypted fields cannot be recovered.
 
 Being able to start containers is close to having root on that machine, so do not run anything else sensitive there. For stronger isolation, configure Docker to use gVisor.
 
-Run a single instance. Rate limits and the judging queue live in memory.
+Run one instance. The database is safe to share, but rate limits and the judging queue live in memory.

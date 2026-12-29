@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { Passport } from 'passport';
 import { Strategy as LocalStrategy } from 'passport-local';
@@ -25,48 +26,49 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
 
   // Accounts exist only after the address is proven, by email link or by the OAuth provider.
   // Nobody can plant an account on an address they do not control and wait for its owner.
-  function createUser(email) {
+  async function createUser(email) {
     const e = normalizeEmail(email);
     const role = (process.env.ADMIN_EMAILS || '').split(',').map(normalizeEmail).includes(e) ? 'admin' : 'user';
-    const { lastInsertRowid } = db.run('INSERT INTO users (email_enc, email_idx, role, created_at) VALUES (?, ?, ?, ?)',
+    await db.run('INSERT INTO users (email_enc, email_idx, role, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (email_idx) DO NOTHING',
       vault.encrypt(e, 'email'), vault.emailIndex(e), role, Date.now());
-    return byId(Number(lastInsertRowid));
+    return byEmail(e);
   }
 
   passport.serializeUser((u, done) => done(null, u.id));
-  passport.deserializeUser((id, done) => { try { done(null, byId(id) ?? false); } catch (e) { done(e); } });
+  passport.deserializeUser((id, done) => { byId(id).then((u) => done(null, u ?? false), done); });
   passport.use(new LocalStrategy({ usernameField: 'email' }, async (email, password, done) => {
     try {
-      const u = byEmail(email);
+      const u = await byEmail(email);
       done(null, (await checkPassword(password, u?.password_hash)) ? u : false);
     } catch (e) { done(e); }
   }));
 
   /** Shared by both providers. `email` is null unless the provider says it is verified. */
-  function oauthUser(req, provider, providerId, email, name) {
+  async function oauthUser(req, provider, providerId, email, name) {
     // Without this, every malformed profile would share the identity "undefined".
     if (!/^[\w-]{1,255}$/.test(providerId) || ['undefined', 'null'].includes(providerId)) throw new HttpError(502, 'failed');
-    const known = db.get('SELECT user_id FROM identities WHERE provider = ? AND provider_id = ?', provider, providerId);
+    const known = await db.get('SELECT user_id FROM identities WHERE provider = ? AND provider_id = ?', provider, providerId);
     if (req.user) { // connecting from settings
       if (known && known.user_id !== req.user.id) throw new HttpError(409, 'connected-elsewhere');
-      db.run('INSERT INTO identities VALUES (?, ?, ?) ON CONFLICT DO NOTHING', provider, providerId, req.user.id);
+      await db.run('INSERT INTO identities VALUES (?, ?, ?) ON CONFLICT DO NOTHING', provider, providerId, req.user.id);
       return req.user;
     }
     if (known) return byId(known.user_id);
     if (!email) throw new HttpError(403, 'unverified-email');
-    return db.tx(() => {
-      let u = byEmail(email);
-      if (u && db.get('SELECT 1 FROM identities WHERE user_id = ? AND provider = ?', u.id, provider)) throw new HttpError(409, 'other-identity');
-      u ??= createUser(email);
-      db.run('INSERT INTO identities VALUES (?, ?, ?)', provider, providerId, u.id);
-      if (!u.handle && name) db.run('UPDATE users SET name = ? WHERE id = ?', String(name).slice(0, 60), u.id);
+    return db.tx(async () => {
+      let u = await byEmail(email);
+      if (u && await db.get('SELECT 1 FROM identities WHERE user_id = ? AND provider = ?', u.id, provider)) throw new HttpError(409, 'other-identity');
+      u ??= await createUser(email);
+      await db.run('INSERT INTO identities VALUES (?, ?, ?)', provider, providerId, u.id);
+      if (!u.handle && name) await db.run('UPDATE users SET name = ? WHERE id = ?', String(name).slice(0, 60), u.id);
       return byId(u.id);
     });
   }
   const verify = (provider, pickEmail) => (req, accessToken, refreshToken, profile, done) => {
     // Provider tokens are used once for the profile and never stored.
-    try { done(null, oauthUser(req, provider, String(profile.id), pickEmail(profile), profile.displayName)); }
-    catch (e) { e instanceof HttpError ? done(null, false, { message: e.message }) : done(e); }
+    // The lookup runs first, so an error thrown later by `done` is not mistaken for a failed sign-in.
+    (async () => oauthUser(req, provider, String(profile.id), pickEmail(profile), profile.displayName))()
+      .then((u) => done(null, u), (e) => (e instanceof HttpError ? done(null, false, { message: e.message }) : done(e)));
   };
 
   const enabled = {};
@@ -125,45 +127,47 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
     } catch (e) { next(e); }
   })(req, res, next));
 
-  function sendLink(kind, email, minutes, subject, lines, label) {
+  async function sendLink(kind, email, minutes, subject, lines, label) {
     const token = newToken(), idx = vault.emailIndex(email);
-    db.run('INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?)', sha256(token), kind, idx, vault.encrypt(normalizeEmail(email), 'email'), Date.now(), Date.now() + minutes * 60e3);
+    await db.run('INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?)', sha256(token), kind, idx, vault.encrypt(normalizeEmail(email), 'email'), Date.now(), Date.now() + minutes * 60e3);
     // The token sits after #, so it never reaches server logs or Referer headers.
-    mailer.queue({ dedupe: `${kind}:${sha256(token)}`, to: normalizeEmail(email), subject, lines, button: [label, `${config.appUrl}/${kind}#${token}`] });
-    mailer.flush().catch(() => {});
+    await mailer.queue({ dedupe: `${kind}:${sha256(token)}`, to: normalizeEmail(email), subject, lines, button: [label, `${config.appUrl}/${kind}#${token}`] });
+    mailer.flush().catch((e) => console.error('[mail]', e.message));
   }
-  function useToken(kind, token) {
-    const r = db.get('DELETE FROM tokens WHERE hash = ? AND kind = ? RETURNING *', sha256(token), kind);
+  async function useToken(kind, token) {
+    const r = await db.get('DELETE FROM tokens WHERE hash = ? AND kind = ? RETURNING *', sha256(token), kind);
     if (!r || r.expires_at < Date.now()) fail(400, 'This link has expired or was already used. Request a new one.', 'token');
     return vault.decrypt(r.email_enc, 'email');
   }
 
   // Sign-up and reset always answer the same way, so they do not reveal who has an account.
-  router.post('/signup', slow, mailCap, (req, res) => {
+  router.post('/signup', slow, mailCap, async (req, res) => {
     const { email } = parse(z.object({ email: Email }), req.body);
-    if (byEmail(email)) sendLink('reset', email, 30, 'You already have an ML Lab account', ['Someone, probably you, tried to sign up with this address. You already have an account.', 'Sign in as usual, or use this link within 30 minutes to choose a new password.'], 'Choose a new password');
-    else sendLink('verify', email, 60, 'Confirm your email for ML Lab', ['Confirm this address to create your ML Lab account. The link works once, for an hour.', 'If you did not ask for this, ignore this email. No account has been created.'], 'Confirm email');
+    if (await byEmail(email)) await sendLink('reset', email, 30, 'You already have an ML Lab account', ['Someone, probably you, tried to sign up with this address. You already have an account.', 'Sign in as usual, or use this link within 30 minutes to choose a new password.'], 'Choose a new password');
+    else await sendLink('verify', email, 60, 'Confirm your email for ML Lab', ['Confirm this address to create your ML Lab account. The link works once, for an hour.', 'If you did not ask for this, ignore this email. No account has been created.'], 'Confirm email');
     res.json({ ok: true });
   });
   router.post('/verify', slow, async (req, res) => {
     const { token } = parse(z.object({ token: z.string().max(100) }), req.body);
-    const email = useToken('verify', token);
-    const user = byEmail(email) ?? createUser(email);
+    const email = await useToken('verify', token);
+    const user = await byEmail(email) ?? await createUser(email);
     await signIn(req, user);
     res.json({ onboarded: Boolean(user.handle) });
   });
-  router.post('/forgot', slow, mailCap, (req, res) => {
+  router.post('/forgot', slow, mailCap, async (req, res) => {
     const { email } = parse(z.object({ email: Email }), req.body);
-    if (byEmail(email)) sendLink('reset', email, 30, 'Reset your ML Lab password', ['Use this link within 30 minutes to choose a new password.', 'If you did not ask for this, ignore this email. Your password has not changed.'], 'Choose a new password');
+    const wait = delay(400); // hides the extra work done when the account exists
+    if (await byEmail(email)) await sendLink('reset', email, 30, 'Reset your ML Lab password', ['Use this link within 30 minutes to choose a new password.', 'If you did not ask for this, ignore this email. Your password has not changed.'], 'Choose a new password');
+    await wait;
     res.json({ ok: true });
   });
   router.post('/reset', slow, async (req, res) => {
     const { token, password } = parse(z.object({ token: z.string().max(100), password: Password }), req.body);
     const hash = await hashPassword(password);
-    const user = byEmail(useToken('reset', token)) ?? fail(400, 'This account no longer exists.');
-    db.run('UPDATE users SET password_hash = ? WHERE id = ?', hash, user.id);
-    db.run('DELETE FROM sessions WHERE user_id = ?', user.id);
-    db.run("DELETE FROM tokens WHERE email_idx = ? AND kind = 'reset'", user.email_idx);
+    const user = await byEmail(await useToken('reset', token)) ?? fail(400, 'This account no longer exists.');
+    await db.run('UPDATE users SET password_hash = ? WHERE id = ?', hash, user.id);
+    await db.run('DELETE FROM sessions WHERE user_id = ?', user.id);
+    await db.run("DELETE FROM tokens WHERE email_idx = ? AND kind = 'reset'", user.email_idx);
     await signIn(req, user);
     res.json({ onboarded: Boolean(user.handle) });
   });
@@ -173,20 +177,20 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
     res.json({ ok: true });
   }));
 
-  router.get('/handle/:h', signedIn, limit(5, 100, 'Slow down.'), (req, res) => {
+  router.get('/handle/:h', signedIn, limit(5, 100, 'Slow down.'), async (req, res) => {
     const r = Handle.safeParse(req.params.h);
     if (!r.success) return res.json({ ok: false, reason: r.error.issues[0].message });
-    const taken = db.get('SELECT 1 FROM users WHERE handle = ? AND id <> ?', r.data, req.user.id);
+    const taken = await db.get('SELECT 1 FROM users WHERE lower(handle) = lower(?) AND id <> ?', r.data, req.user.id);
     res.json(taken ? { ok: false, reason: 'That handle is taken.' } : { ok: true });
   });
   router.post('/onboarding', signedIn, async (req, res) => {
     if (req.user.handle) fail(409, 'Your profile is already set up.');
     const b = parse(z.object({ handle: Handle, name: z.string().trim().max(60).default(''), tz: Tz.default('UTC'), password: Password.optional() }), req.body);
-    const viaProvider = db.get('SELECT 1 FROM identities WHERE user_id = ?', req.user.id);
+    const viaProvider = await db.get('SELECT 1 FROM identities WHERE user_id = ?', req.user.id);
     if (!b.password && !viaProvider && !req.user.password_hash) fail(400, 'Choose a password so you can sign in again.', 'invalid');
     const hash = b.password ? await hashPassword(b.password) : req.user.password_hash;
-    try { db.run('UPDATE users SET handle = ?, name = ?, tz = ?, password_hash = ? WHERE id = ?', b.handle, b.name, b.tz, hash, req.user.id); }
-    catch (e) { if (/UNIQUE/.test(e.message)) fail(409, 'That handle is taken.', 'invalid'); throw e; }
+    try { await db.run('UPDATE users SET handle = ?, name = ?, tz = ?, password_hash = ? WHERE id = ?', b.handle, b.name, b.tz, hash, req.user.id); }
+    catch (e) { if (e.code === '23505') fail(409, 'That handle is taken.', 'invalid'); throw e; }
     res.json({ ok: true });
   });
 
@@ -199,35 +203,35 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
   }
   const guarded = limit(15, 10, 'Too many attempts. Wait 15 minutes.');
 
-  router.get('/security', member, (req, res) => res.json({
+  router.get('/security', member, async (req, res) => res.json({
     email: vault.decrypt(req.user.email_enc, 'email'), hasPassword: Boolean(req.user.password_hash),
-    identities: db.all('SELECT provider FROM identities WHERE user_id = ?', req.user.id).map((r) => r.provider),
-    sessions: db.all('SELECT id, agent, created_at, seen_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY seen_at DESC', req.user.id, Date.now())
+    identities: (await db.all('SELECT provider FROM identities WHERE user_id = ?', req.user.id)).map((r) => r.provider),
+    sessions: (await db.all('SELECT id, agent, created_at, seen_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY seen_at DESC', req.user.id, Date.now()))
       .map((s) => ({ agent: s.agent, createdAt: s.created_at, seenAt: s.seen_at, current: s.id === sha256(req.sessionID) })),
   }));
   router.post('/password', member, guarded, async (req, res) => {
     const b = parse(z.object({ current: z.string().max(200).optional(), password: Password }), req.body);
     await confirmIdentity(req, b.current);
-    db.run('UPDATE users SET password_hash = ? WHERE id = ?', await hashPassword(b.password), req.user.id);
-    db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', req.user.id, sha256(req.sessionID));
+    await db.run('UPDATE users SET password_hash = ? WHERE id = ?', await hashPassword(b.password), req.user.id);
+    await db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', req.user.id, sha256(req.sessionID));
     res.json({ ok: true });
   });
-  router.post('/signout-others', member, (req, res) => {
-    db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', req.user.id, sha256(req.sessionID));
+  router.post('/signout-others', member, async (req, res) => {
+    await db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', req.user.id, sha256(req.sessionID));
     res.json({ ok: true });
   });
-  router.delete('/identities/:provider', member, (req, res) => {
-    const list = db.all('SELECT provider FROM identities WHERE user_id = ?', req.user.id);
+  router.delete('/identities/:provider', member, async (req, res) => {
+    const list = await db.all('SELECT provider FROM identities WHERE user_id = ?', req.user.id);
     if (!req.user.password_hash && list.length < 2) fail(400, 'Set a password first, or you will have no way to sign in.');
-    db.run('DELETE FROM identities WHERE user_id = ? AND provider = ?', req.user.id, req.params.provider);
+    await db.run('DELETE FROM identities WHERE user_id = ? AND provider = ?', req.user.id, req.params.provider);
     res.json({ ok: true });
   });
   router.post('/delete-account', member, guarded, async (req, res) => {
     const b = parse(z.object({ handle: z.string().max(40), current: z.string().max(200).optional() }), req.body);
     if (b.handle !== req.user.handle) fail(400, 'Type your handle exactly to confirm.');
     await confirmIdentity(req, b.current);
-    if (db.get("SELECT 1 FROM contests WHERE owner_id = ? AND status = 'published' AND ends_at > ?", req.user.id, Date.now())) fail(409, 'Cancel your upcoming contests first, so participants are told.');
-    db.run('DELETE FROM users WHERE id = ?', req.user.id);
+    if (await db.get("SELECT 1 FROM contests WHERE owner_id = ? AND status = 'published' AND ends_at > ?", req.user.id, Date.now())) fail(409, 'Cancel your upcoming contests first, so participants are told.');
+    await db.run('DELETE FROM users WHERE id = ?', req.user.id);
     req.session.destroy(() => res.json({ ok: true }));
   });
   return router;

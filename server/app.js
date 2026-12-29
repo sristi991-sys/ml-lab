@@ -17,13 +17,12 @@ import { sessions } from './session.js';
 import { users } from './users.js';
 
 /** Overrides exist for tests: db, judge, mail transport and OAuth endpoints. */
-export async function createApp(config, { dev = false, db = openDb(config.dataDir), transport, oauth, judge = createJudge({ sandbox: config.sandbox, workers: config.judgeWorkers }) } = {}) {
+export async function createApp(config, { dev = false, db, transport, oauth, judge = createJudge({ sandbox: config.sandbox, workers: config.judgeWorkers }) } = {}) {
+  db ??= await openDb({ url: config.databaseUrl, dataDir: config.dataDir });
   const app = express();
   const vault = createVault(config.dataKey);
   const mailer = createMailer({ db, vault, config, transport });
   const jobs = createContestJobs({ db, vault, mailer, config });
-  // Anything mid-judging when the server stopped is marked as our fault and costs no penalty.
-  db.run("UPDATE submissions SET status = 'judge_error' WHERE status = 'pending'");
 
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
@@ -34,7 +33,9 @@ export async function createApp(config, { dev = false, db = openDb(config.dataDi
     } },
     referrerPolicy: { policy: 'same-origin' }, strictTransportSecurity: config.secure ? { maxAge: 31536000, includeSubDomains: true } : false,
   }));
-  app.get('/api/health', (req, res) => res.json({ ok: true }));
+  app.get('/api/health', async (req, res) => {
+    try { await db.get('SELECT 1'); res.json({ ok: true }); } catch { res.status(503).json({ ok: false }); }
+  });
   app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(sameOrigin(config.origin));
   app.use('/api', express.json({ limit: '600kb' }));
@@ -56,6 +57,8 @@ export async function createApp(config, { dev = false, db = openDb(config.dataDi
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message, code: err.code });
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That is too large.' });
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Malformed JSON.' });
+    // PostgreSQL refuses values such as a NUL character inside text.
+    if (['22021', '22P02', '22003'].includes(err.code)) return res.status(400).json({ error: 'That contains characters or numbers we cannot store.' });
     const ref = randomBytes(4).toString('hex'); // the detail stays in the server log
     console.error(`[error ${ref}] ${req.method} ${req.path}`, err);
     res.status(500).json({ error: `Something broke on our side. Reference ${ref}.` });
