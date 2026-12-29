@@ -1,8 +1,8 @@
-// npm run keys: asks for each key and saves it in .env. Nothing typed for a secret is shown.
+// npm run keys: asks for each key and saves it in .env. Secrets show only as stars.
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { Writable } from 'node:stream';
 import { parseEnv } from 'node:util';
 import { ROOT } from '../server/python.js';
 
@@ -24,22 +24,45 @@ const save = (key, value) => {
   writeFileSync(file, text, { mode: 0o600 });
 };
 
-let hide = false;
-const screen = new Writable({ write(chunk, _, done) { if (!hide) process.stdout.write(chunk); done(); } });
-const rl = createInterface({ input: process.stdin, output: screen, terminal: Boolean(process.stdin.isTTY), historySize: 0 });
-rl.on('SIGINT', () => { hide = false; console.log('\nStopped. Keys already saved are kept.'); process.exit(0); });
-const lines = rl[Symbol.asyncIterator]();
+/** Yields one line per call. In a terminal, secrets appear as stars and Ctrl+V pastes. */
+function reader(input, screen) {
+  if (!input.isTTY) {
+    const lines = createInterface({ input })[Symbol.asyncIterator]();
+    return { ask: async () => { const { value, done } = await lines.next(); screen.write('\n'); return done ? null : value; }, close() {} };
+  }
+  input.setRawMode(true);
+  input.setEncoding('utf8');
+  let line = '', secret = false, answer = null;
+  const add = (text) => {
+    const clean = text.replace(/[\x00-\x1f\x7f]/g, '');
+    line += clean;
+    screen.write(secret ? '*'.repeat(clean.length) : clean);
+  };
+  input.on('data', (data) => {
+    const text = data.replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, ''); // arrow keys and paste markers
+    for (const c of text) {
+      if (c === '\x03') { screen.write('\nStopped. Keys already saved are kept.\n'); input.setRawMode(false); process.exit(0); }
+      else if (c === '\r' || c === '\n') { if (answer) { const done = answer, value = line; answer = null; line = ''; screen.write('\n'); done(value); } }
+      else if (c === '\x7f' || c === '\b') { if (line) { line = line.slice(0, -1); screen.write('\b \b'); } }
+      else if (c === '\x15') { screen.write('\b \b'.repeat(line.length)); line = ''; } // Ctrl+U clears
+      else if (c === '\x16') { try { add(clipboard().trim()); } catch { screen.write('(could not read the clipboard, right-click to paste) '); } }
+      else add(c);
+    }
+  });
+  return { ask: (hidden) => new Promise((r) => { secret = hidden; answer = r; }), close: () => { input.setRawMode(false); input.pause(); } };
+}
+const clipboard = () => process.platform === 'win32'
+  ? execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard -Raw'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  : execFileSync(process.platform === 'darwin' ? 'pbpaste' : 'wl-paste', { encoding: 'utf8' });
+const keyboard = reader(process.stdin, process.stdout);
 
-console.log('Paste each key and press Enter. Secrets stay invisible as you paste. Press Enter alone to skip one.\n');
+console.log('Paste each key and press Enter. Ctrl+V or right-click pastes. Secrets appear as stars. Press Enter alone to skip one.\n');
 ask: for (const { key, label, shown, ok, hint, clean = (v) => v } of KEYS) {
   const has = Boolean(parseEnv(text)[key]);
   for (;;) {
     process.stdout.write(`${label}${has ? ' (already set, Enter keeps it)' : ''}: `);
-    hide = !shown;
-    const { value: raw, done } = await lines.next();
-    hide = false;
-    if (!shown) process.stdout.write('\n');
-    if (done) break ask;
+    const raw = await keyboard.ask(!shown);
+    if (raw === null) break ask;
     const value = clean(raw.trim());
     if (!value) break;
     if (!ok.test(value) || /['"\\]/.test(value)) { console.log(`  That does not look right: ${hint}. Try again.`); continue; }
@@ -48,7 +71,7 @@ ask: for (const { key, label, shown, ok, hint, clean = (v) => v } of KEYS) {
     break;
   }
 }
-rl.close();
+keyboard.close();
 const env = parseEnv(text);
 if (env.SMTP_USER && env.SMTP_PASS && !env.SMTP_HOST) save('SMTP_HOST', 'smtp.gmail.com');
 console.log('\nWhat is set now:');
