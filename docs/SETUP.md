@@ -16,10 +16,10 @@ While the app is in testing mode, only test users can sign in. Publish it on the
 
 1. Go to **GitHub > Settings > Developer settings > OAuth Apps > New OAuth App**.
 2. Homepage URL: `http://localhost:3000`
-3. Callback URL: `http://localhost:3000/api/auth/github/callback`
+3. Redirect URI: `http://localhost:3000/api/auth/github/callback`. Leave the other options as they are.
 4. Copy the client ID, generate a secret, and set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 
-A GitHub OAuth app has one callback URL, so create a second app for your deployed site.
+For the deployed site, create a second app, so a leaked development secret cannot affect it.
 
 ## Email through Gmail
 
