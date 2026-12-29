@@ -6,7 +6,7 @@ import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
 import { Strategy as GitHubStrategy } from 'passport-github2';
 import { z } from 'zod';
 import { checkPassword, hashPassword, newToken, normalizeEmail, sha256 } from './crypto.js';
-import { fail, HttpError, limiter, member, parse, signedIn } from './http.js';
+import { fail, HttpError, limiter, member, parse, ready, signedIn } from './http.js';
 
 const RESERVED = new Set(['admin', 'administrator', 'mllab', 'support', 'settings', 'null', 'undefined', 'api', 'root', 'system']);
 const COMMON = new Set(['password', 'password1', 'password12', 'password123', 'passw0rd', '1234567890', '12345678910', 'qwertyuiop', 'qwerty12345', 'iloveyou123', 'letmein123', 'welcome123', 'admin12345']);
@@ -55,15 +55,26 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
     }
     if (known) return byId(known.user_id);
     if (!email) throw new HttpError(403, 'unverified-email');
-    return db.tx(async () => {
-      let u = await byEmail(email);
-      if (u && await db.get('SELECT 1 FROM identities WHERE user_id = ? AND provider = ?', u.id, provider)) throw new HttpError(409, 'other-identity');
-      u ??= await createUser(email);
-      await db.run('INSERT INTO identities VALUES (?, ?, ?)', provider, providerId, u.id);
-      if (!u.handle && name) await db.run('UPDATE users SET name = ? WHERE id = ?', String(name).slice(0, 60), u.id);
-      return byId(u.id);
-    });
+    // First time with this provider: the owner of the address confirms by email before anything is created or connected.
+    const idx = vault.emailIndex(email), site = provider === 'google' ? 'Google' : 'GitHub';
+    const recent = await db.get("SELECT COUNT(*) n FROM tokens WHERE email_idx = ? AND kind = 'verify' AND created_at > ?", idx, Date.now() - 3600e3);
+    if (recent.n >= 5) throw new HttpError(429, 'too-many');
+    await sendLink('verify', email, 60, 'Confirm your email for ML Lab', [`You signed in to ML Lab with ${site}. Confirm this address to finish. The link works once, for an hour.`,
+      'If you did not just do this, ignore this email. Nothing has been created or connected.'], 'Confirm email', { provider, providerId, name: String(name || '').slice(0, 60) });
+    throw new HttpError(403, 'confirm-email');
   }
+
+  /** The emailed link was used: creates the account if needed and connects the waiting identity. */
+  const confirmed = ({ email, identity }) => db.tx(async () => {
+    const u = await byEmail(email) ?? await createUser(email);
+    if (!identity) return u;
+    const { provider, providerId, name } = identity;
+    await db.run('INSERT INTO identities VALUES (?, ?, ?) ON CONFLICT DO NOTHING', provider, providerId, u.id);
+    if (!await db.get('SELECT 1 FROM identities WHERE provider = ? AND provider_id = ? AND user_id = ?', provider, providerId, u.id))
+      fail(409, 'That Google or GitHub account cannot be connected, because one is already connected to this profile or it belongs to another.');
+    if (!u.handle && name) await db.run('UPDATE users SET name = ? WHERE id = ?', name, u.id);
+    return byId(u.id);
+  });
   const verify = (provider, pickEmail) => (req, accessToken, refreshToken, profile, done) => {
     // Provider tokens are used once for the profile and never stored.
     // The lookup runs first, so an error thrown later by `done` is not mistaken for a failed sign-in.
@@ -100,13 +111,14 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
       const linking = Boolean(req.user);
       if (err || !user) {
         if (err) console.error(`[auth] ${provider}: ${err.name}: ${err.message}`);
-        const why = ['connected-elsewhere', 'unverified-email', 'other-identity'].includes(info?.message) ? info.message : 'failed';
+        if (info?.message === 'confirm-email') return res.redirect('/signin?confirm=' + provider);
+        const why = ['connected-elsewhere', 'unverified-email', 'too-many'].includes(info?.message) ? info.message : 'failed';
         return res.redirect(`${linking ? '/settings' : '/signin'}?error=${why}`);
       }
       try {
         if (linking) return res.redirect('/settings?connected=' + provider);
         await signIn(req, user);
-        res.redirect(user.handle ? '/' : '/onboarding');
+        res.redirect(ready(user) ? '/' : '/onboarding');
       } catch (e) { next(e); }
     })(req, res, next));
   }
@@ -127,9 +139,10 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
     } catch (e) { next(e); }
   })(req, res, next));
 
-  async function sendLink(kind, email, minutes, subject, lines, label) {
+  async function sendLink(kind, email, minutes, subject, lines, label, identity) {
     const token = newToken(), idx = vault.emailIndex(email);
-    await db.run('INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?)', sha256(token), kind, idx, vault.encrypt(normalizeEmail(email), 'email'), Date.now(), Date.now() + minutes * 60e3);
+    await db.run('INSERT INTO tokens (hash, kind, email_idx, email_enc, created_at, expires_at, identity_enc) VALUES (?, ?, ?, ?, ?, ?, ?)', sha256(token), kind, idx, vault.encrypt(normalizeEmail(email), 'email'),
+      Date.now(), Date.now() + minutes * 60e3, identity ? vault.encrypt(JSON.stringify(identity), 'identity') : null);
     // The token sits after #, so it never reaches server logs or Referer headers.
     await mailer.queue({ dedupe: `${kind}:${sha256(token)}`, to: normalizeEmail(email), subject, lines, button: [label, `${config.appUrl}/${kind}#${token}`] });
     mailer.flush().catch((e) => console.error('[mail]', e.message));
@@ -137,7 +150,7 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
   async function useToken(kind, token) {
     const r = await db.get('DELETE FROM tokens WHERE hash = ? AND kind = ? RETURNING *', sha256(token), kind);
     if (!r || r.expires_at < Date.now()) fail(400, 'This link has expired or was already used. Request a new one.', 'token');
-    return vault.decrypt(r.email_enc, 'email');
+    return { email: vault.decrypt(r.email_enc, 'email'), identity: r.identity_enc && JSON.parse(vault.decrypt(r.identity_enc, 'identity')) };
   }
 
   // Sign-up and reset always answer the same way, so they do not reveal who has an account.
@@ -149,10 +162,9 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
   });
   router.post('/verify', slow, async (req, res) => {
     const { token } = parse(z.object({ token: z.string().max(100) }), req.body);
-    const email = await useToken('verify', token);
-    const user = await byEmail(email) ?? await createUser(email);
+    const user = await confirmed(await useToken('verify', token));
     await signIn(req, user);
-    res.json({ onboarded: Boolean(user.handle) });
+    res.json({ onboarded: ready(user) });
   });
   router.post('/forgot', slow, mailCap, async (req, res) => {
     const { email } = parse(z.object({ email: Email }), req.body);
@@ -164,12 +176,12 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
   router.post('/reset', slow, async (req, res) => {
     const { token, password } = parse(z.object({ token: z.string().max(100), password: Password }), req.body);
     const hash = await hashPassword(password);
-    const user = await byEmail(await useToken('reset', token)) ?? fail(400, 'This account no longer exists.');
+    const user = await byEmail((await useToken('reset', token)).email) ?? fail(400, 'This account no longer exists.');
     await db.run('UPDATE users SET password_hash = ? WHERE id = ?', hash, user.id);
     await db.run('DELETE FROM sessions WHERE user_id = ?', user.id);
     await db.run("DELETE FROM tokens WHERE email_idx = ? AND kind = 'reset'", user.email_idx);
     await signIn(req, user);
-    res.json({ onboarded: Boolean(user.handle) });
+    res.json({ onboarded: ready(user) });
   });
   router.post('/signout', (req, res, next) => req.session.destroy((e) => {
     if (e) return next(e);
@@ -184,10 +196,14 @@ export function auth({ app, db, vault, config, mailer, oauth = {} }) {
     res.json(taken ? { ok: false, reason: 'That handle is taken.' } : { ok: true });
   });
   router.post('/onboarding', signedIn, async (req, res) => {
-    if (req.user.handle) fail(409, 'Your profile is already set up.');
+    if (ready(req.user)) fail(409, 'Your profile is already set up.');
+    if (req.user.handle) { // an account from before passwords were required
+      const { password } = parse(z.object({ password: Password }), req.body);
+      await db.run('UPDATE users SET password_hash = ? WHERE id = ?', await hashPassword(password), req.user.id);
+      return res.json({ ok: true });
+    }
     const b = parse(z.object({ handle: Handle, name: z.string().trim().max(60).default(''), tz: Tz.default('UTC'), password: Password.optional() }), req.body);
-    const viaProvider = await db.get('SELECT 1 FROM identities WHERE user_id = ?', req.user.id);
-    if (!b.password && !viaProvider && !req.user.password_hash) fail(400, 'Choose a password so you can sign in again.', 'invalid');
+    if (!b.password && !req.user.password_hash) fail(400, 'Choose a password to protect your account.', 'invalid');
     const hash = b.password ? await hashPassword(b.password) : req.user.password_hash;
     try { await db.run('UPDATE users SET handle = ?, name = ?, tz = ?, password_hash = ? WHERE id = ?', b.handle, b.name, b.tz, hash, req.user.id); }
     catch (e) { if (e.code === '23505') fail(409, 'That handle is taken.', 'invalid'); throw e; }

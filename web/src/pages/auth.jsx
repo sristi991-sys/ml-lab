@@ -6,7 +6,7 @@ import { Button, Field, Notice, useAction, useTitle } from '../ui.jsx';
 
 const ERRORS = {
   failed: 'That sign-in did not go through. Try again.', 'unverified-email': 'Your account there has no verified email address. Verify it with the provider, then try again.',
-  'connected-elsewhere': 'That account is already connected to a different ML Lab profile.', 'other-identity': 'This email already belongs to a profile connected to a different account at that provider.',
+  'connected-elsewhere': 'That account is already connected to a different ML Lab profile.', 'too-many': 'Several confirmation emails were already sent to that address. Use the latest one, or try again in an hour.',
 };
 // Only paths on this site, so a crafted link cannot send people elsewhere after signing in.
 const safe = (p) => (p && /^\/(?![/\\])/.test(p) ? p : '/');
@@ -27,6 +27,7 @@ export function SignIn() {
   const [q] = useSearchParams(), { me, reload } = useMe(), go = useNavigate();
   const act = useAction(async (e) => { const f = new FormData(e.target); await post('/auth/signin', { email: f.get('email'), password: f.get('password') }); await reload(); go(safe(q.get('next')), { replace: true }); });
   if (me) return <Navigate to={safe(q.get('next'))} replace />;
+  if (q.get('confirm')) return <Sent email={`the address on your ${q.get('confirm') === 'github' ? 'GitHub' : 'Google'} account`}>One more step. We sent a link to confirm</Sent>;
   return <div className="auth"><h1>Sign in</h1>{q.get('error') && <Notice kind="bad">{ERRORS[q.get('error')] || ERRORS.failed}</Notice>}<Providers verb="Continue" />
     <form onSubmit={act.run}><Field label="Email" name="email" type="email" autoComplete="email" required /><Field label="Password" name="password" type="password" autoComplete="current-password" required />{act.error && <Notice kind="bad">{act.error.message}</Notice>}<Button kind="main" type="submit" busy={act.busy}>Sign in</Button></form>
     <p><Link to="/forgot">Forgot your password?</Link></p><p>New here? <Link to="/signup">Create an account</Link></p></div>;
@@ -70,11 +71,11 @@ export function Onboarding() {
     setCheck(null); if (handle.length < 3) return;
     const id = setTimeout(() => api('/auth/handle/' + encodeURIComponent(handle)).then(setCheck, () => {}), 350); return () => clearTimeout(id);
   }, [handle]);
-  const act = useAction(async (e) => { const f = new FormData(e.target); await post('/auth/onboarding', { handle, name: f.get('name'), tz: zone(), password: f.get('password') || undefined }); await reload(); go('/', { replace: true }); });
-  if (me.handle) return <Navigate to="/" replace />;
-  return <div className="auth"><h1>Set up your profile</h1><form onSubmit={act.run}>
-    <Field label="Handle" name="handle" value={handle} onChange={(e) => setHandle(e.target.value)} autoComplete="username" required maxLength={20} error={check && !check.ok ? check.reason : null} hint={check?.ok ? 'Available.' : 'Your public name on leaderboards. It cannot be changed later.'} />
-    <Field label="Name (optional)" name="name" defaultValue={me.name} autoComplete="name" maxLength={60} />
-    {!me.hasPassword && <Field label={me.viaProvider ? 'Password (optional)' : 'Password'} name="password" type="password" autoComplete="new-password" minLength={10} required={!me.viaProvider} hint={me.viaProvider ? 'Set one if you also want to sign in with your email.' : 'At least 10 characters. A few unrelated words work well.'} />}
+  const act = useAction(async (e) => { const f = new FormData(e.target); await post('/auth/onboarding', { handle, name: f.get('name') ?? '', tz: zone(), password: f.get('password') || undefined }); await reload(); go('/', { replace: true }); });
+  if (me.handle && me.hasPassword) return <Navigate to="/" replace />;
+  return <div className="auth"><h1>{me.handle ? 'Choose a password' : 'Set up your profile'}</h1>{me.handle && <p>Every account now needs a password. Set one to continue as <strong>{me.handle}</strong>.</p>}<form onSubmit={act.run}>
+    {!me.handle && <><Field label="Handle" name="handle" value={handle} onChange={(e) => setHandle(e.target.value)} autoComplete="username" required maxLength={20} error={check && !check.ok ? check.reason : null} hint={check?.ok ? 'Available.' : 'Your public name on leaderboards. It cannot be changed later.'} />
+    <Field label="Name (optional)" name="name" defaultValue={me.name} autoComplete="name" maxLength={60} /></>}
+    {!me.hasPassword && <Field label="Password" name="password" type="password" autoComplete="new-password" minLength={10} required hint="At least 10 characters. A few unrelated words work well." />}
     <p className="hint">Your streak follows the {zone()} time zone. You can change it in settings.</p>{act.error && <Notice kind="bad">{act.error.message}</Notice>}<Button kind="main" type="submit" busy={act.busy} disabled={check?.ok === false}>Finish</Button></form></div>;
 }

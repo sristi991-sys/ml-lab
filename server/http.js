@@ -19,10 +19,12 @@ export const signedIn = (req, res, next) => {
   if (!req.user) fail(401, 'Sign in first.', 'signin');
   next();
 };
-/** Signed in and finished choosing a handle. */
+/** Every account needs a handle and a password, however its owner signs in. */
+export const ready = (u) => Boolean(u.handle && u.password_hash);
+/** Signed in, with the profile set up. */
 export const member = (req, res, next) => {
   if (!req.user) fail(401, 'Sign in first.', 'signin');
-  if (!req.user.handle) fail(403, 'Finish setting up your profile first.', 'onboarding');
+  if (!ready(req.user)) fail(403, 'Finish setting up your profile first.', 'onboarding');
   next();
 };
 

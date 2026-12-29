@@ -83,7 +83,9 @@ CREATE TABLE mail_queue (
   next_at BIGINT NOT NULL, sent_at BIGINT, error TEXT
 );
 CREATE INDEX mail_queue_due ON mail_queue (next_at) WHERE sent_at IS NULL;
-`];
+`,
+// The Google or GitHub identity waiting for its owner to confirm by email.
+'ALTER TABLE tokens ADD COLUMN identity_enc BYTEA'];
 
 /** A real server, over TLS with the certificate checked unless the URL says sslmode=disable. */
 async function server(url) {

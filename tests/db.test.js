@@ -5,7 +5,7 @@ import { start } from './helpers.js';
 let s;
 before(async () => { s = await start(); });
 after(() => s.stop());
-const token = (hash) => ['INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?)', hash, 'verify', 'idx', Buffer.from([0, 255]), Date.now(), 1];
+const token = (hash) => ['INSERT INTO tokens (hash, kind, email_idx, email_enc, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)', hash, 'verify', 'idx', Buffer.from([0, 255]), Date.now(), 1];
 const count = async (like) => (await s.db.get('SELECT COUNT(*) n FROM tokens WHERE hash LIKE ?', like)).n;
 
 test('a failed transaction leaves nothing behind, and others are not caught up in it', async () => {
@@ -17,7 +17,7 @@ test('a failed transaction leaves nothing behind, and others are not caught up i
 
 test('times come back as numbers and binary data intact', async () => {
   const now = Date.now();
-  await s.db.run('INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?)', 'typed', 'verify', 'idx', Buffer.from([0, 1, 254, 255]), now, now);
+  await s.db.run('INSERT INTO tokens (hash, kind, email_idx, email_enc, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)', 'typed', 'verify', 'idx', Buffer.from([0, 1, 254, 255]), now, now);
   const r = await s.db.get("SELECT * FROM tokens WHERE hash = 'typed'");
   assert.strictEqual(r.created_at, now); assert.deepEqual([...r.email_enc], [0, 1, 254, 255]);
 });

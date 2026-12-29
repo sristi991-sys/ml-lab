@@ -53,7 +53,7 @@ export default function App() {
   if (!q.loaded) return <Load of={{}} />;
   if (q.error) return <Load of={q} />;
   const me = q.data;
-  const setup = me && !me.handle && at.pathname !== '/onboarding';
+  const setup = me && !(me.handle && me.hasPassword) && at.pathname !== '/onboarding';
   return <Me.Provider value={{ me, reload: q.reload }}><Top /><main id="main"><Boundary at={at.pathname}><Suspense fallback={<Load of={{}} />}>{setup ? <Navigate to="/onboarding" replace /> : <Routes>
     <Route path="/" element={<Home />} /><Route path="/problems" element={<Problems />} /><Route path="/problems/:slug" element={<Workspace key={at.pathname} />} />
     <Route path="/contests" element={<Contests />} /><Route path="/contests/new" element={<Members><ContestForm /></Members>} /><Route path="/contests/:id" element={<Contest />} /><Route path="/contests/:id/edit" element={<Members><ContestForm /></Members>} /><Route path="/contests/:id/problems/:slug" element={<Members><Workspace key={at.pathname} /></Members>} />

@@ -15,7 +15,7 @@ export function users({ db, vault }) {
     if (!u) return res.json(null);
     const today = localDay(Date.now(), u.tz);
     res.json({ handle: u.handle, name: u.name, role: u.role, tz: u.tz, rating: u.rating, title: title(u.rating), hasPassword: Boolean(u.password_hash),
-      viaProvider: Boolean(await db.get('SELECT 1 FROM identities WHERE user_id = ?', u.id)), streak: streak(await acceptedDays(u.id), today), points: (await points(u.id)).p, daily: dailySlug(today) });
+      streak: streak(await acceptedDays(u.id), today), points: (await points(u.id)).p, daily: dailySlug(today) });
   });
   router.get('/me/settings', member, (req, res) => {
     const u = req.user;

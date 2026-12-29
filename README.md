@@ -56,7 +56,7 @@ What is protected, and how:
 | Emails, submitted code, hidden tests | AES-256-GCM in the database. Emails are looked up by keyed hash |
 | Passwords | scrypt with a salt per user. OAuth tokens are never stored |
 | Sessions | HttpOnly, SameSite cookies. Ids are hashed in the database and can be revoked |
-| Sign-in | OAuth with state and PKCE. Only verified emails can link accounts. Rate limits per account and address |
+| Sign-in | Every account confirms its email and has a password, including those that use Google or GitHub. OAuth uses state and PKCE. Rate limits per account and address |
 | Pages | Strict Content Security Policy, origin checks, HTML disabled in user-written text |
 
 **Submissions are not end-to-end encrypted, and cannot be.** The server has to read code to grade it and scores to rank them. Anyone holding `DATA_KEY` can decrypt those fields, so keep it out of the repository and away from database backups.

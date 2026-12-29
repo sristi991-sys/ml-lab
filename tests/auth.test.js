@@ -41,6 +41,14 @@ async function oauth(c, name, p, tamper = (x) => x) {
   return back.headers.get('location');
 }
 
+/** First use of a provider: nobody is signed in until the emailed link is used. */
+async function first(c, name, p) {
+  assert.equal(await oauth(c, name, p), '/signin?confirm=' + name);
+  assert.equal((await c.get('/api/me')).data, null);
+  await s.mailer.flush();
+  return c.post('/api/auth/verify', { token: s.tokenFrom(s.mail.findLast((m) => m.to === p.email)) });
+}
+
 test('email sign-up: no account until the link is used, once', async () => {
   const c = s.client();
   assert.deepEqual((await c.post('/api/auth/signup', { email: 'New@Example.test' })).data, { ok: true });
@@ -86,24 +94,28 @@ test('password reset signs out every other session', async () => {
   assert.equal((await other.get('/api/me')).data.handle, 'resetter');
 });
 
-for (const p of ['google', 'github']) test(`${p}: first sign-in, onboarding without a password, then return`, async () => {
+for (const p of ['google', 'github']) test(`${p}: first sign-in needs the emailed link and a password, then it is direct`, async () => {
   const c = s.client(), id = { id: p + '-1', email: `${p}.user@example.test` };
-  assert.equal(await oauth(c, p, id), '/onboarding');
-  assert.equal((await c.post('/api/auth/onboarding', { handle: p + 'user' })).status, 200);
+  assert.deepEqual((await first(c, p, id)).data, { onboarded: false });
+  assert.equal((await c.post('/api/auth/onboarding', { handle: p + 'user' })).status, 400, 'a password is required');
+  assert.equal((await c.get('/api/me/settings')).status, 403, 'nothing works before setup');
+  assert.equal((await c.post('/api/auth/onboarding', { handle: p + 'user', password: PASSWORD })).status, 200);
   assert.equal(await oauth(s.client(), p, id), '/');
-  assert.equal((await c.post('/api/auth/password', { password: PASSWORD })).status, 200, 'can add a password');
   assert.equal((await s.client().post('/api/auth/signin', { email: id.email, password: PASSWORD })).status, 200);
 });
 
-test('oauth: a verified email joins the existing account, an unverified one is refused', async () => {
+test('oauth: a verified email joins the existing account once confirmed, an unverified one is refused', async () => {
   const c = await s.join('linker');
   const g = s.client();
-  assert.equal(await oauth(g, 'google', { id: 'g-link', email: c.email }), '/');
+  const link = { id: 'g-link', email: c.email };
+  assert.equal(await oauth(s.client(), 'google', link), '/signin?confirm=google');
+  assert.equal((await s.db.get("SELECT COUNT(*) n FROM identities WHERE provider_id = 'g-link'")).n, 0, 'nothing is connected yet');
+  assert.deepEqual((await first(g, 'google', link)).data, { onboarded: true });
   assert.equal((await g.get('/api/me')).data.handle, 'linker');
   const victim = await s.join('victim'), attacker = s.client();
   assert.equal(await oauth(attacker, 'github', { id: 'evil', email: victim.email, verified: false }), '/signin?error=unverified-email');
   assert.equal((await attacker.get('/api/me')).data, null);
-  assert.equal(await oauth(s.client(), 'google', { id: 'g-other', email: c.email }), '/signin?error=other-identity');
+  assert.equal((await first(s.client(), 'google', { id: 'g-other', email: c.email })).status, 409, 'one Google account per profile');
 });
 
 test('oauth: a profile without an id is refused', async () => {
@@ -122,10 +134,22 @@ test('connecting and disconnecting a provider from settings', async () => {
   const thief = await s.join('thief');
   assert.equal(await oauth(thief, 'github', { id: 'gh-conn', email: 'elsewhere@example.test' }), '/settings?error=connected-elsewhere');
   assert.equal((await c.del('/api/auth/identities/github')).status, 200);
-  const only = s.client();
-  await oauth(only, 'google', { id: 'g-only', email: 'only@example.test' });
-  await only.post('/api/auth/onboarding', { handle: 'onlygoogle' });
-  assert.equal((await only.del('/api/auth/identities/google')).status, 400, 'would lock the user out');
+});
+
+test('an older account without a password must set one, and keeps its handle', async () => {
+  const c = await s.join('oldtimer');
+  await s.db.run('UPDATE users SET password_hash = NULL WHERE id = ?', c.id);
+  assert.equal((await c.get('/api/me/settings')).status, 403);
+  assert.equal((await c.post('/api/auth/onboarding', {})).status, 400);
+  assert.equal((await c.post('/api/auth/onboarding', { handle: 'renamed', password: PASSWORD })).status, 200);
+  assert.equal((await c.get('/api/me')).data.handle, 'oldtimer');
+  assert.equal((await c.get('/api/me/settings')).status, 200);
+});
+
+test('confirmation emails to one address are limited', async () => {
+  const p = { id: 'g-many', email: 'many@example.test' }, seen = [];
+  for (let i = 0; i < 6; i++) seen.push(await oauth(s.client(), 'google', p));
+  assert.equal(seen[4], '/signin?confirm=google'); assert.equal(seen[5], '/signin?error=too-many');
 });
 
 test('requests from other sites are refused', async () => {
