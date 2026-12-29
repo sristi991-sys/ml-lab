@@ -1,6 +1,6 @@
 # Setup
 
-All settings live in `.env`, which `npm run setup` creates. Restart the server after changing it. Never commit this file.
+All settings live in `.env`, which `npm run setup` creates. `npm run keys` asks for the keys below one at a time and saves them there. Restart the server after changing it. Never commit this file.
 
 ## Google sign-in
 
